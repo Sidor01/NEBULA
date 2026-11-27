@@ -1,16 +1,24 @@
-import math
-import random
+"""NEBULA: a transparent ASCII jellyfish that swims around the macOS desktop."""
+
 import sys
 import time
 
-from PySide6.QtCore import Qt, QTimer, QPoint
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
-from PySide6.QtWidgets import QApplication, QWidget, QMenu
+from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtGui import QPainter
+from PySide6.QtWidgets import QApplication, QMenu, QWidget
+
+import window_obstacles
+from art import JellyfishArt
+from geometry import Rect
+from swimmer import Swimmer
+
+WINDOW_SIZE = (620, 760)
+FRAME_MS = 33
+MAX_DT = 0.1            # s; caps the physics step after stalls
+OBSTACLE_REFRESH = 0.15  # s between window list queries
 
 
 class Nebula(QWidget):
-    """Transparent, always-on-top ASCII jellyfish desktop pet."""
-
     def __init__(self):
         super().__init__()
         self.setWindowTitle("NEBULA")
@@ -19,199 +27,150 @@ class Nebula(QWidget):
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.Tool
         )
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
-        self.resize(620, 760)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
+        self.setToolTip("NEBULA — drag to move • right-click for options")
+        self.resize(*WINDOW_SIZE)
+        self._center_on_screen()
 
-        screen = QApplication.primaryScreen().availableGeometry()
+        self.art = JellyfishArt()
+        self.swimming = True
+        self.collide = window_obstacles.AVAILABLE
+        self.obstacles = []
+        self.drag_offset = None
+        self.menu_open = False
+
+        now = time.perf_counter()
+        self.started = self.last_tick = now
+        self.next_scan = now
+        self.swimmer = Swimmer(self.x(), self.y(), self.width(), now)
+        self._settle()
+
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._tick)
+        self.timer.start(FRAME_MS)
+
+    def _center_on_screen(self):
+        area = QApplication.primaryScreen().availableGeometry()
         self.move(
-            screen.x() + max(20, (screen.width() - self.width()) // 2),
-            screen.y() + max(20, (screen.height() - self.height()) // 2),
+            area.x() + max(20, (area.width() - self.width()) // 2),
+            area.y() + max(20, (area.height() - self.height()) // 2),
         )
 
-        self.started = time.perf_counter()
-        self.drag_offset = None
-        self.timer = QTimer(self)
-        self.timer.timeout.connect(self.update)
-        self.timer.start(33)  # about 30 FPS
+    # --- motion ---
 
-        self.font = QFont("Menlo", 10)
-        self.font.setStyleHint(QFont.StyleHint.Monospace)
-        self.font.setFixedPitch(True)
+    def _tick(self):
+        now = time.perf_counter()
+        dt = min(MAX_DT, now - self.last_tick)
+        self.last_tick = now
+        if self.swimming and self.drag_offset is None and not self.menu_open:
+            if now >= self.next_scan:
+                self._scan_windows(now)
+            self.swimmer.step(now, dt, self.obstacles, self._screen_rect())
+            self.move(round(self.swimmer.x), round(self.swimmer.y))
+        self.update()
 
-        self.glyphs = "01|/\\~:;+=*%#@"
-        self.tentacle_glyphs = "|/\\~"
-        self.setToolTip("NEBULA — drag to move • right-click to quit")
+    def _scan_windows(self, now):
+        self.obstacles = window_obstacles.visible_windows() if self.collide else []
+        self.next_scan = now + OBSTACLE_REFRESH
 
-    def elapsed(self):
-        return time.perf_counter() - self.started
+    def _settle(self):
+        """Sync physics with the window after it was placed by hand."""
+        self.swimmer.place(self.x(), self.y())
+        self._scan_windows(time.perf_counter())
+        self.swimmer.adopt_overlaps(self.obstacles)
 
-    def color_at(self, x, y, alpha=230):
-        t = max(0.0, min(1.0, y / 610.0))
-        stops = [
-            (0.00, (80, 225, 245)),
-            (0.38, (93, 120, 255)),
-            (0.66, (222, 91, 207)),
-            (1.00, (105, 215, 235)),
-        ]
-        for i in range(len(stops) - 1):
-            if stops[i][0] <= t <= stops[i + 1][0]:
-                a, ca = stops[i]
-                b, cb = stops[i + 1]
-                f = (t - a) / (b - a)
-                rgb = tuple(round(ca[k] + (cb[k] - ca[k]) * f) for k in range(3))
-                return QColor(*rgb, alpha)
-        return QColor(105, 215, 235, alpha)
+    def _screen_rect(self):
+        cx, cy = self.swimmer.bell().center
+        screen = QApplication.screenAt(QPoint(round(cx), round(cy))) or self.screen()
+        area = screen.availableGeometry()
+        return Rect(area.x(), area.y(), area.x() + area.width(), area.y() + area.height())
 
-    def paint_glyph(self, p, x, y, char, color, glow=True):
-        if glow:
-            glow_color = QColor(color)
-            glow_color.setAlpha(55)
-            p.setPen(QPen(glow_color, 3))
-            p.drawText(QPoint(round(x), round(y)), char)
-        p.setPen(color)
-        p.drawText(QPoint(round(x), round(y)), char)
+    # --- toggles ---
 
-    def draw_dome(self, p, t):
-        cell_w, cell_h = 8.0, 14.0
-        cx = self.width() * 0.5
-        top = 72.0
-        rx = 190.0 * (1.0 + 0.018 * math.sin(t * 2.0))
-        ry = 205.0 * (1.0 + 0.012 * math.sin(t * 1.6 + 0.8))
+    def toggle_swimming(self):
+        self.swimming = not self.swimming
+        self._settle()
 
-        rows = int((ry + 5) / cell_h)
-        cols = int((2 * rx + 10) / cell_w)
-        for row in range(rows):
-            y = row * cell_h
-            yn = y / ry
-            half = rx * math.sqrt(max(0.0, 1.0 - (1.0 - yn) ** 2))
-            if yn > 0.98:
-                half *= max(0.0, (1.0 - yn) * 45)
-            for col in range(cols):
-                xoff = (col - cols / 2) * cell_w
-                if abs(xoff) > half:
-                    continue
+    def toggle_collisions(self):
+        self.collide = not self.collide
+        self._settle()
 
-                edge = abs(xoff) / max(1.0, half)
-                # The dome starts at a rounded point and widens toward the lower rim.
-                wave = math.sin(col * 0.71 + row * 0.39 + t * 1.3)
-                noise = math.sin(col * 1.7 - row * 0.83 + t * 0.7)
-                if edge > 0.94:
-                    char = "/" if xoff < 0 else "\\"
-                elif edge > 0.78:
-                    char = self.glyphs[(row + col * 3) % len(self.glyphs)]
-                else:
-                    idx = int(abs(wave * 4 + noise * 3) + row * 2 + col) % len(self.glyphs)
-                    char = self.glyphs[idx]
+    def toggle_outline(self):
+        self.art.outlined = not self.art.outlined
+        self.update()
 
-                px = cx + xoff
-                py = top + y
-                shimmer = 0.78 + 0.22 * math.sin(t * 2.8 + row * 0.16 + col * 0.22)
-                color = self.color_at(px, py, int(190 * shimmer))
-                self.paint_glyph(p, px, py, char, color)
-
-        # A thin, uneven rim gives the bell a readable silhouette.
-        rim_y = top + ry * 0.96
-        p.setPen(QPen(QColor(84, 220, 244, 145), 1))
-        for i in range(-23, 24):
-            x = cx + i * 8
-            y = rim_y + math.sin(i * 0.32 + t * 2.2) * 3
-            p.drawText(QPoint(round(x), round(y)), "-" if i % 3 else "~")
-
-    def draw_tentacles(self, p, t):
-        cx = self.width() * 0.5
-        attach_y = 265.0
-        # Each strand has its own phase, length, sway and character rhythm.
-        strands = [
-            (-142, 390, 0.3), (-112, 475, 1.2), (-82, 420, 2.1),
-            (-53, 545, 0.7), (-25, 485, 2.8), (5, 565, 1.7),
-            (35, 465, 0.2), (64, 535, 2.4), (94, 440, 1.0),
-            (124, 500, 3.0), (151, 385, 1.5),
-        ]
-        for idx, (start_x, length, phase) in enumerate(strands):
-            steps = int(length / 11)
-            prev = None
-            for j in range(steps):
-                u = j / max(1, steps - 1)
-                y = attach_y + u * length
-                sway = (
-                    math.sin(t * (1.0 + idx * 0.035) + phase + u * 5.2) * (9 + 32 * u)
-                    + math.sin(t * 0.63 + phase * 2 + u * 8) * 8 * u
-                )
-                x = cx + start_x + sway
-                if prev is not None:
-                    # sparse character trail makes the tentacles feel filament-like
-                    dx = x - prev[0]
-                    dy = y - prev[1]
-                    ch = "\\" if dx < -1.5 else "/" if dx > 1.5 else "|"
-                    if j % 3 == 0:
-                        ch = "~" if j % 2 else ch
-                    color = self.color_at(x, y, int(205 * (1 - 0.35 * u)))
-                    self.paint_glyph(p, x, y, ch, color, glow=True)
-                prev = (x, y)
-
-    def draw_core(self, p, t):
-        cx = self.width() * 0.5
-        # A brighter central current, still made entirely from text characters.
-        lines = [
-            "  .:;+=*#%#*+=;:.  ",
-            " .+%@@&&%%&&@@%+. ",
-            "  =#%&@&&&&@&%#=  ",
-            "   :+*##%%##*+:   ",
-        ]
-        for row, line in enumerate(lines):
-            y = 235 + row * 17 + math.sin(t * 2 + row) * 2
-            start = cx - len(line) * 4
-            for col, ch in enumerate(line):
-                if ch == " ":
-                    continue
-                x = start + col * 8
-                color = QColor(255, 139 + int(35 * math.sin(t + col)), 220, 205)
-                self.paint_glyph(p, x, y, ch, color, glow=True)
+    # --- Qt events ---
 
     def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-        p.setFont(self.font)
-        t = self.elapsed()
-
-        # Subtle breathing drift; the window itself remains easy to drag.
-        p.save()
-        p.translate(math.sin(t * 0.55) * 5, math.sin(t * 0.8) * 3)
-        self.draw_dome(p, t)
-        self.draw_tentacles(p, t)
-        self.draw_core(p, t)
-        p.restore()
-        p.end()
+        now = time.perf_counter()
+        painter = QPainter(self)
+        self.art.paint(painter, self.size(), now - self.started, self.swimmer.squeeze(now))
+        painter.end()
 
     def mousePressEvent(self, event):
+        pos = event.globalPosition().toPoint()
         if event.button() == Qt.MouseButton.RightButton:
-            menu = QMenu(self)
-            quit_action = menu.addAction("Quit NEBULA")
-            chosen = menu.exec(event.globalPosition().toPoint())
-            if chosen == quit_action:
-                QApplication.quit()
-            return
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
-            event.accept()
+            self._show_menu(pos)
+        elif event.button() == Qt.MouseButton.LeftButton:
+            self.drag_offset = pos - self.pos()
 
     def mouseMoveEvent(self, event):
-        if self.drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
+        if self.drag_offset is not None:
             self.move(event.globalPosition().toPoint() - self.drag_offset)
-            event.accept()
 
     def mouseReleaseEvent(self, event):
-        self.drag_offset = None
+        if event.button() == Qt.MouseButton.LeftButton and self.drag_offset is not None:
+            self.drag_offset = None
+            self._settle()
 
     def keyPressEvent(self, event):
-        if event.key() in (Qt.Key.Key_Escape, Qt.Key.Key_Q):
-            QApplication.quit()
+        handler = {
+            Qt.Key.Key_Escape: QApplication.quit,
+            Qt.Key.Key_Q: QApplication.quit,
+            Qt.Key.Key_C: self.toggle_outline,
+            Qt.Key.Key_S: self.toggle_swimming,
+        }.get(event.key())
+        if handler:
+            handler()
+
+    def _show_menu(self, pos):
+        collide_label = "Bump into windows"
+        if not window_obstacles.AVAILABLE:
+            collide_label += " (needs pyobjc-framework-Quartz)"
+        toggles = (
+            ("Swim around", self.swimming, True, self.toggle_swimming),
+            (collide_label, self.collide, window_obstacles.AVAILABLE, self.toggle_collisions),
+            ("High-contrast outline", self.art.outlined, True, self.toggle_outline),
+        )
+
+        menu = QMenu(self)
+        handlers = {}
+        for label, checked, enabled, handler in toggles:
+            action = menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(checked)
+            action.setEnabled(enabled)
+            handlers[action] = handler
+        menu.addSeparator()
+        handlers[menu.addAction("Quit NEBULA")] = QApplication.quit
+
+        self.menu_open = True  # exec() runs a nested loop; the timer keeps ticking
+        try:
+            chosen = menu.exec(pos)
+        finally:
+            self.menu_open = False
+        if chosen in handlers:
+            handlers[chosen]()
 
 
-if __name__ == "__main__":
+def main():
     app = QApplication(sys.argv)
     app.setApplicationName("NEBULA")
     pet = Nebula()
     pet.show()
-    sys.exit(app.exec())
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
