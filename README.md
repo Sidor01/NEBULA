@@ -22,11 +22,19 @@ python main.py
 
 ## Controls
 
-- Drag with the left mouse button to move NEBULA. Dropping it on top of a
-  window makes it float in front of that window instead of bumping into it.
+- Drag with the left mouse button to move NEBULA.
+- Release a drag while still moving to throw it; it glides and bounces off
+  the screen edges.
+- Click (without dragging) to poke it: the bell contracts and it jets away.
+- Move the pointer quickly near the bell and it gets startled the same way;
+  a slow approach doesn't scare it, so it can still be grabbed.
+- On launch, the camera starts above the bell while the jellyfish grows from a
+  seed, then spirals down to the side view. Right-click → **Replay intro**
+  plays it again.
 - Right-click the jellyfish and choose **Quit NEBULA** to close it.
 - Right-click → **Swim around** (or press `S`) toggles autonomous swimming.
-- Right-click → **Bump into windows** toggles collisions with other windows.
+  Throwing, poking and startling need it on.
+- Right-click → **Shy of the pointer** toggles startling at fast pointer moves.
 - Right-click → **High-contrast outline** (or press `C`) toggles a thin dark
   outline and bolder glyphs, which keep NEBULA readable over white/light
   windows. It is on by default.

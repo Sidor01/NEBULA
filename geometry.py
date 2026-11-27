@@ -1,6 +1,5 @@
+import math
 from typing import NamedTuple
-
-EPS = 0.01
 
 
 class Rect(NamedTuple):
@@ -15,19 +14,8 @@ class Rect(NamedTuple):
     def center(self):
         return (self.left + self.right) / 2, (self.top + self.bottom) / 2
 
-    def overlaps(self, other):
-        """Strict overlap: rectangles that only touch do not overlap."""
-        return (
-            self.left < other.right - EPS
-            and other.left < self.right - EPS
-            and self.top < other.bottom - EPS
-            and other.top < self.bottom - EPS
-        )
-
-    def contains(self, other):
-        return (
-            self.left <= other.left
-            and self.top <= other.top
-            and self.right >= other.right
-            and self.bottom >= other.bottom
-        )
+    def distance_to(self, x, y):
+        """Distance from a point to the rectangle; 0 inside."""
+        dx = max(self.left - x, 0.0, x - self.right)
+        dy = max(self.top - y, 0.0, y - self.bottom)
+        return math.hypot(dx, dy)
